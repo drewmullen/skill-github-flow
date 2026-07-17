@@ -154,10 +154,11 @@ test_project_status_docs_are_wired_into_workflow() {
   assert_contains "$project_doc" 'Move to **Done** after Step 4 squash-merges the PR'
   assert_contains "$project_doc" 'If there is no linked Project, treat status updates as a clean no-op'
 
-  assert_contains "$skill_doc" 'Move the linked GitHub Project item to **In Progress**'
-  assert_contains "$skill_doc" 'Move the linked GitHub Project item to **Done**'
-  assert_contains "$skill_doc" '| Step 3 branch cut | Move Project item to **In Progress** via [projects.md](references/projects.md); no-op cleanly if no Project exists or Project auth is unavailable |'
-  assert_contains "$skill_doc" '| PR squash-merged | Move Project item to **Done** via [projects.md](references/projects.md); no-op cleanly if no Project exists or Project auth is unavailable |'
+  assert_contains "$skill_doc" 'linked Project item to **In Progress**'
+  assert_contains "$skill_doc" 'linked Project item to **Done**'
+  assert_contains "$skill_doc" 'references/projects.md'
+  assert_contains "$skill_doc" '| Step 3 branch cut | Move Project item to **In Progress** (→ references/projects.md); no-op cleanly if none |'
+  assert_contains "$skill_doc" '| PR squash-merged | Move Project item to **Done** (→ references/projects.md); no-op cleanly if none |'
 }
 
 main() {

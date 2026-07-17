@@ -33,16 +33,17 @@ metadata:
 
 This skill encodes a disciplined development workflow: **nothing gets coded
 until a GitHub issue exists and a plan for it has been reviewed and approved.**
-The goal is that every line of code is traceable to a tracked, planned, and
-reviewed unit of work — which keeps `main` clean, history meaningful, and
-review load low.
+Every line of code is traceable to a tracked, planned, and reviewed unit of work
+— which keeps `main` clean, history meaningful, and review load low.
 
-The workflow has two layers that always apply together:
+Two layers always apply together: **the gitflow** (how branches, commits, PRs,
+CI gates, and rollback are shaped — mechanical, fast) and **the orchestration**
+(how an issue becomes a reviewed plan, reviewed code, and a human-approved merge
+using distinct agent roles).
 
-1. **The gitflow** — how branches, commits, PRs, CI gates, and rollback are
-   shaped (mechanical, fast).
-2. **The orchestration** — how an issue becomes a reviewed plan, reviewed code,
-   and then a human-approved merge using distinct agent roles.
+The steps below are the skimmable spine. Verbatim command blocks, templates, and
+blow-by-blow loop mechanics live in `references/`, pointed to inline with **→ see
+references/<file>.md**.
 
 ## The non-negotiables (and why)
 
@@ -50,8 +51,8 @@ These few rules are what make the workflow trustworthy. Everything else is
 mechanism in service of them.
 
 - **`main` is never edited directly.** If you're on `main` and the user asks for
-  a code change, silently create the correct branch first (see below) and tell
-  them you did. Editing `main` defeats PR review and makes rollbacks painful.
+  a code change, silently create the correct branch first and tell them you did.
+  Editing `main` defeats PR review and makes rollbacks painful.
 - **Every change starts from a GitHub issue.** The issue is the source of truth
   for *what* and *why*; the code is just the *how*. No issue → make one before
   touching code.
@@ -63,19 +64,19 @@ mechanism in service of them.
   changes honest.
 - **Automated verification is the goal.** A change you can't prove with a test is
   a change you're trusting on faith — and squash-and-merge means there's no easy
-  unwind. So a plan's test strategy should be *automated*. If you discover the
-  repo has no test harness at all, don't quietly settle for "manual verification"
-  — **stop and ask the user** whether they'd like a test harness set up first.
-  That's a real decision with cost, and it's theirs to make.
+  unwind. So a plan's test strategy should be *automated*. If the repo has no
+  test harness at all, don't quietly settle for "manual verification" — **stop
+  and ask the user** whether they'd like a test harness set up first. That's a
+  real decision with cost, and it's theirs to make.
 - **Verification before completion.** Never claim "tests pass", "fixed", "done",
   "CI is green", or any equivalent success state unless you have just run the
   relevant check and can show the real output. No proof → not done. If a check
   cannot be run, report that fact instead of implying success.
-- **Never commit secrets.** Do not commit API keys, tokens, passwords, private
-  keys, `.env` files containing credentials, or generated secret material. Use
-  environment variables, GitHub Actions Secrets, Dependabot/organization secrets,
-  or an approved secret manager. Recommend secret-scanning push protection; see
-  [security.md](references/security.md).
+- **Never commit secrets.** No API keys, tokens, passwords, private keys, `.env`
+  files with credentials, or generated secret material. Use environment
+  variables, GitHub Actions Secrets, Dependabot/organization secrets, or an
+  approved secret manager. Recommend secret-scanning push protection.
+  → see [references/security.md](references/security.md).
 
 **When NOT to use this:** purely informational or read-only requests — "what's
 the git command to list branches", "explain this code", "what changed in this
@@ -84,270 +85,122 @@ for requests that actually create or modify code.
 
 ## Step 0 — Orient
 
-Before anything, find out where you are. Run these and read the result:
+Before anything, find out where you are and what governance applies. Run the
+read-only probes and read the result: repo/branch/default-branch, open-issue
+count, CODEOWNERS presence, and default-branch protection.
+→ see [references/orient.md](references/orient.md) for the exact commands.
 
-```bash
-git rev-parse --is-inside-work-tree 2>/dev/null   # are we even in a repo?
-git branch --show-current                          # what branch?
-gh repo view --json nameWithOwner,defaultBranchRef -q '.nameWithOwner, .defaultBranchRef.name'
-gh issue list --state open --json number --jq 'length'   # how many open issues?
-```
+Decide from the results:
 
-Also inspect repository governance before changing files:
-
-```bash
-# CODEOWNERS can live in any of these standard locations.
-for f in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
-  [ -f "$f" ] && echo "CODEOWNERS: $f"
-done
-
-# Detect default-branch protection without mutating settings.
-default="$(gh repo view --json defaultBranchRef -q '.defaultBranchRef.name')"
-if gh api "repos/{owner}/{repo}/branches/$default/protection" --silent >/dev/null 2>&1; then
-  echo "default branch '$default' has branch protection"
-else
-  echo "default branch '$default' has no detected branch protection"
-fi
-```
-
-Decide:
-
-- **Not a git repo / no GitHub remote?** Tell the user what's missing and offer
-  to `git init` / `gh repo create`. Don't fabricate a workflow on top of nothing.
-- **CODEOWNERS found?** Warn that paths matching `CODEOWNERS` require code-owner
-  review before merge. This repository's ownership file is
-  [../../.github/CODEOWNERS](../../.github/CODEOWNERS) when present.
-- **Default branch unprotected?** Document the risk and **offer** to apply
-  sensible branch protection — PR review, required status checks, code-owner
-  review when CODEOWNERS exists, and blocked force-push/deletion — but do not
-  change settings without explicit user consent. Use
-  [branch-protection.md](references/branch-protection.md) for the exact commands.
-- **More than 3 open issues?** This work belongs in a **GitHub Project** (see
-  "Projects" below) so the issues are tracked together, not scattered.
+- **Not a git repo / no GitHub remote?** Say what's missing; offer `git init` /
+  `gh repo create`. Don't fabricate a workflow on top of nothing.
+- **CODEOWNERS found?** Warn that owned paths require code-owner review to merge.
+- **Default branch unprotected?** Document the risk and **offer** branch
+  protection — but never change settings without explicit consent
+  (→ [references/branch-protection.md](references/branch-protection.md)).
+- **More than 3 open issues?** Group the work under a **GitHub Project** (Step 5).
 
 ## Step 1 — Ensure an issue exists
 
-If the user's request doesn't reference an existing issue, create one. The
-issue **description must fully capture the task** — a future agent (or person)
-should be able to act on it without re-reading the chat.
-
-Pass the body on **stdin via a quoted heredoc** (`<<'EOF'`) rather than
-`--body "..."`. The description is markdown — code fences, backticks, `$`,
-quotes — and a quoted heredoc passes all of it through literally, where an
-inline `--body "..."` lets the shell mangle it or end the string early.
-
-```bash
-gh issue create --title "<concise imperative title>" --body-file - <<'EOF'
-<full task description: context, goal, acceptance criteria>
-EOF
-```
-
-If the user pointed at an existing issue (e.g. "work on #42"), read it first
-with `gh issue view 42 --comments` so you inherit the full context and any prior
-discussion.
+If the request doesn't reference an existing issue, create one. The issue
+**description must fully capture the task** — a future agent should be able to act
+on it without re-reading the chat. If the user pointed at an existing issue
+("work on #42"), read it first with `gh issue view 42 --comments`.
+→ see [references/issue-and-pr.md](references/issue-and-pr.md) for the
+`gh issue create` command and the quoted-heredoc convention for bodies.
 
 ## Step 2 — Plan → Review → Approve (the agent loop)
 
-This is the heart of the workflow. Three roles, kept deliberately separate so
-the reviewer brings genuinely fresh eyes rather than defending the author's
-choices. Dispatch each as its own subagent — see
-[agent-prompts.md](references/agent-prompts.md) for the full role prompts to
-hand each one.
+The heart of the workflow. Three roles, kept deliberately separate so the
+reviewer brings fresh eyes rather than defending the author's choices. Dispatch
+each as its own subagent (→ [references/agent-prompts.md](references/agent-prompts.md)
+for the full role prompts). The loop runs **in the issue's comments** — durable
+and visible, not trapped in a chat:
 
-The loop, all conducted **in the issue's comments** (so the reasoning is durable
-and visible, not trapped in a chat):
-
-1. **Planning agent** reads the issue and posts a comment containing a concrete
-   plan: files to touch, approach, risks, and an **automated test strategy**.
-   Prefix the comment so the role is legible, e.g. `## 🗺️ Plan (planning agent)`.
-   If the repo has no test harness to hang an automated test on, the plan should
-   say so and flag that the user needs to decide whether to add one (see the
-   "Automated verification" non-negotiable) rather than defaulting to manual checks.
-2. **Review agent** reads the issue + the plan and posts a critique:
-   what's underspecified, what could break, what's missing. Prefix
-   `## 🔍 Review (review agent)`. It ends with an explicit verdict line:
+1. **Planning agent** posts a concrete plan: files to touch, approach, risks, and
+   an **automated test strategy**. Prefix `## 🗺️ Plan (planning agent)`. If the
+   repo has no test harness, the plan says so and flags that the user must decide
+   whether to add one — never defaults to manual checks.
+2. **Review agent** posts a critique (what's underspecified, what could break),
+   prefixed `## 🔍 Review (review agent)`, ending with exactly one verdict line:
    `**Verdict: APPROVED**` or `**Verdict: CHANGES REQUESTED**`.
-3. If changes are requested, the planning agent revises in a new comment. Repeat
-   until the review agent posts `**Verdict: APPROVED**` or a hard stop below
-   forces human escalation.
+3. If changes are requested, the planning agent revises in a **new** comment.
+   Repeat until `**Verdict: APPROVED**` or a hard stop forces escalation.
 
-**Orchestrator loop bound:** the orchestrator owns enforcement, not the
-subagents. Maintain a visible counter in the issue comments or dispatch notes
-(`Plan-review round 1/3`, then `2/3`, then `3/3`). One round is one planning
-comment plus the review verdict for it. The plan ↔ review loop is capped at
-**max 3 rounds**; never start a fourth review round.
+**Loop bound (orchestrator owns enforcement):** keep a visible counter
+(`Plan-review round 1/3`, `2/3`, `3/3`). One round = one plan comment plus its
+review verdict. Capped at **max 3 rounds**; never start a fourth. Stop early and
+escalate on no substantive progress (reviewer repeats an objection, or the
+revision doesn't materially change the plan). On cap hit or no-progress, STOP and
+post `## ⛔ Escalation: plan review did not converge` summarizing the unresolved
+disagreement with the final counter, then hand to the human. Never silently loop,
+silently give up, or begin implementation without an approved plan or explicit
+human direction.
 
-Stop early and escalate instead of burning remaining rounds when there is no
-substantive progress. Compare the latest plan/review against the prior round:
-if the reviewer repeats the same objection without new information, or the
-planner's revision does not materially change the plan in response, treat the
-loop as non-converged. This is a judgment about substantive change, not exact
-text equality.
-
-On cap hit or no-progress, STOP and post a concise issue comment prefixed, for
-example, `## ⛔ Escalation: plan review did not converge`. Summarize the
-unresolved disagreement, include the final round counter (`3/3` when capped),
-and hand off to the human for a decision. Never silently loop, silently give up,
-or begin implementation without an approved plan or explicit human direction.
-
-Post comments by piping the body on **stdin via a quoted heredoc** — plans and
-reviews are full of code fences, backticks, and `$`, and `--body "..."` would let
-the shell expand or truncate them. The quoted `<<'EOF'` delimiter disables all
-expansion, so the markdown lands exactly as written:
-
-```bash
-gh issue comment <number> --body-file - <<'EOF'
-<the plan or review — markdown, code blocks, and $vars all literal>
-EOF
-```
-
-Don't skip the loop even for "small" changes — the review agent approving a
-one-line plan in a single round costs almost nothing, and the discipline is what
-keeps the *big* changes honest. Keep the counter visible even when you expect a
-single round.
+Don't skip the loop even for "small" changes — a one-line plan gets an `APPROVED`
+in a single round, and the discipline is what keeps the *big* changes honest.
 
 ## Step 3 — Implement
 
 Only once the issue carries an approved plan. Use a **separate implementation
-agent** (fresh context, told to follow the approved plan verbatim — see
-[agent-prompts.md](references/agent-prompts.md)). The implementation agent owns
-the mechanical gitflow, and the mechanical parts are scripted so they can't drift.
+agent** (fresh context, told to follow the approved plan verbatim →
+[references/agent-prompts.md](references/agent-prompts.md)). It owns the mechanical
+gitflow, which is scripted so it can't drift.
 
-### Use the bundled helper
+Sequence:
 
-`scripts/gitflow.sh` encapsulates the fiddly, repeated steps — cutting a
-correctly named branch, committing with a Conventional Commit, opening a draft
-PR, marking it ready later, and packaging the diff for review. It validates its
-inputs so mistakes fail fast instead of landing in history. Reach for it rather
-than retyping raw `git`/`gh`:
+1. Cut the branch with `scripts/gitflow.sh branch <type>/<N>-<desc>` (syncs the
+   default branch first).
+2. Make **only** the changes the approved plan describes; write and **run** the
+   automated test, capturing real output.
+3. Move the linked Project item to **In Progress** after the branch is cut (no-op
+   cleanly if no Project / no Project auth → [references/projects.md](references/projects.md)).
+4. Commit with `scripts/gitflow.sh commit "<type(scope): summary>" <N>`
+   (Conventional Commit + `Closes #N.`).
+5. Open a **draft** PR with `scripts/gitflow.sh pr "<conventional title>" <N>`.
+   The helper refuses if the branch is behind the default branch — sync,
+   re-verify, retry. Do not mark it ready until Step 3.5 passes.
 
-```bash
-SKILL=skills/issue-driven-github-flow
-
-# Branch — syncs the default branch, then cuts type/N-desc off it.
-"$SKILL/scripts/gitflow.sh" branch feat/42-add-csv-export
-
-# ... make only the changes the approved plan describes, then write/run tests ...
-git add -A
-
-# Commit — Conventional message + "Closes #42." + Copilot co-author trailer.
-"$SKILL/scripts/gitflow.sh" commit "feat(export): add CSV export for reports" 42
-
-# PR — fetches origin, refuses if this branch is behind the default branch,
-# pushes, and opens a DRAFT PR by default.
-"$SKILL/scripts/gitflow.sh" pr "feat(export): add CSV export for reports" 42
-```
-
-Move the linked GitHub Project item to **In Progress** after the branch is cut;
-use [projects.md](references/projects.md) for the ID-resolution recipe, and
-no-op cleanly if no Project exists or Project auth is unavailable.
-
-Pick `type` (∈ `feat|fix|chore|docs|refactor|test|perf`) to match the work and a
-hyphenated description that reads cleanly. Prefer issue-numbered branch names:
-`feat/42-oauth-login`, `fix/87-null-deref-on-empty-cart`,
-`chore/105-bump-deps`. The helper still accepts legacy `type/description`, but
-`type/N-desc` is the durable convention.
-
-The helper's `pr` subcommand is intentionally conservative: it fetches the
-remote default branch and stops if the work branch is behind it. Sync with rebase
-or merge, resolve conflicts, re-run verification, and only then retry the PR.
-It opens a **draft** PR; do not mark it ready until Step 3.5 is satisfied. To
-supply a richer body, pass a project-local body file that you delete before
-commit (for example `.gitflow-pr-body.md`) rather than writing under `/tmp`.
-
-Before opening the PR, **run the tests** the plan called for and capture the real
-output. The PR's test plan should describe a green automated check, not a promise.
+→ see [references/commit-conventions.md](references/commit-conventions.md) for the
+full helper command blocks, branch-naming convention, and PR-body guidance.
 
 ## Step 3.5 — Code review
 
 After implementation and local verification, dispatch the blocking **🔬
-code-review agent** on the PR diff before marking the PR ready or merging. Use
-[code-reviewer.md](references/code-reviewer.md) and the role in
-[agent-prompts.md](references/agent-prompts.md) instead of recreating the prompt.
+code-review agent** on the PR diff before marking it ready or merging (→
+[references/code-reviewer.md](references/code-reviewer.md) and the role in
+[references/agent-prompts.md](references/agent-prompts.md)).
 
-Suggested review package flow:
+The agent posts a PR review ending in `**Verdict: APPROVED**` or
+`**Verdict: CHANGES REQUESTED**`, with an **Acceptance criteria** status table
+(`met` / `unmet` / `unverified`) when the issue has an AC checklist.
 
-```bash
-base="$(git merge-base HEAD origin/$(gh repo view --json defaultBranchRef -q '.defaultBranchRef.name'))"
-head="$(git rev-parse HEAD)"
-skills/issue-driven-github-flow/scripts/gitflow.sh review-package "$base" "$head" .gitflow-review-package.txt
-```
+Gates:
 
-`.gitflow-review-package.txt` is scratch review material, not source. Delete it
-before any later `git add -A` / commit in the re-review loop, or choose an
-explicit output path outside the working tree when your environment provides one.
+- **Critical / Important** findings are blocking; they loop back to the
+  implementer for the smallest safe fix, re-verification, and another review pass.
+  Required ACs marked `unmet` are at least Important. **Minor** findings are
+  non-blocking unless the human says otherwise.
+- The code-review ↔ implement loop is capped at **max 3 rounds** with a visible
+  `Code-review fix round N/3` counter. `BLOCKED` / `NEEDS_CONTEXT` from the
+  implementer, a cap hit, or no substantive progress → STOP and escalate to the
+  human; do not spend another round or mark the PR ready.
+- After an approving verdict (or an explicit human waiver of all blockers), the
+  **orchestrator** — not the code-review agent — checks off `met` acceptance
+  criteria on the issue. This is the only issue-body write allowed in review
+  follow-up. Then mark the PR ready with `scripts/gitflow.sh ready`.
+- The human always gives final merge approval.
 
-The code-review agent posts a PR review with `**Verdict: APPROVED**` or
-`**Verdict: CHANGES REQUESTED**`, including an **Acceptance criteria** status
-table (`met` / `unmet` / `unverified`) when the linked issue has a checklist
-under a heading such as `## Acceptance criteria`. If the issue has no such
-checklist, the review notes that ACs were skipped.
-
-- **Critical** or **Important** findings are blocking. They loop back to the
-  implementation agent for the smallest safe fix, followed by the relevant
-  verification and another code-review pass. Required acceptance criteria marked
-  `unmet` are at least Important.
-- **Minor** findings are non-blocking unless the human decides otherwise.
-- The implementer uses [receiving-code-review.md](references/receiving-code-review.md)
-  to triage feedback rigorously rather than blindly applying suggestions.
-- The orchestrator tracks the code-review ↔ implement loop with a visible
-  counter (`Code-review fix round 1/3`, `2/3`, `3/3`). One round is one
-  code-review verdict plus the implementer's response/fix attempt. The loop is
-  capped at **max 3 rounds**; never request a fourth code-review pass for the
-  same unresolved Critical/Important findings.
-- If the implementation agent reports `BLOCKED` or `NEEDS_CONTEXT`, stop
-  immediately and escalate to the human instead of using another round.
-- If a round produces no substantive progress, stop early and escalate. Compare
-  the latest diff, implementer status, and review against the prior round: an
-  implementer making no material edit, or a reviewer repeating the same blocking
-  objection against an unchanged diff, is non-convergence. This is substantive
-  comparison, not exact text equality.
-- On cap hit, `BLOCKED`, `NEEDS_CONTEXT`, or no-progress, STOP and post a
-  concise PR comment prefixed, for example, `## ⛔ Escalation: code review did
-  not converge`. Summarize unresolved Critical/Important findings or the missing
-  context, include the final round counter when applicable, and hand off to the
-  human. Do not mark the PR ready until the human resolves or explicitly waives
-  the blockers.
-- The human gives final merge approval. An agent may prepare the PR, but it does
-  not override human approval.
-
-### Acceptance criteria checkoff (orchestrator)
-
-After a code-review verdict of `**Verdict: APPROVED**` (or after the human
-explicitly waives all blocking findings), the **orchestrator** — not the
-code-review agent — updates the linked issue’s acceptance-criteria checkboxes:
-
-1. Read the issue body and the review’s **Acceptance criteria** table.
-2. For each criterion marked `met`, set the matching checklist item to `- [x]`.
-3. Leave `unmet` and `unverified` items as `- [ ]`. Never check a box without
-   evidence from the review table.
-4. If the issue has no Acceptance criteria section, skip and note that in the
-   PR or issue comment (no body edit required).
-5. Prefer a surgical body edit (only flip the relevant `[ ]` → `[x]` lines). Do
-   not rewrite unrelated issue sections.
-
-This is the **only** issue-body write allowed as part of code review follow-up.
-The code-review agent itself stays read-only on the working tree and must not
-edit the issue.
-
-Only after no Critical or Important findings remain — or the human explicitly
-waives them on the PR — may the PR be marked ready:
-
-```bash
-skills/issue-driven-github-flow/scripts/gitflow.sh ready
-```
+→ see [references/review-loop.md](references/review-loop.md) for the review-package
+command, the AC-checkoff procedure, and the full escalation mechanics; and
+[references/receiving-code-review.md](references/receiving-code-review.md) for how
+the implementer triages feedback.
 
 ## Step 4 — Land and clean up
 
-Before squash-merge, require evidence that the PR is safe to land:
-
-1. The PR template checklist is complete; see
-   [../../.github/pull_request_template.md](../../.github/pull_request_template.md).
-2. The code-review agent has an approving verdict or every blocking finding has
-   an explicit human waiver.
-3. If the repository has CI, the checks are green. This repository's CI workflow
-   is [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml); check names
-   are repo-specific, so use `gh pr checks` to read the actual current contexts.
+Before squash-merge, require evidence the PR is safe to land: the PR template
+checklist is complete, the code review is approving (or blockers explicitly
+waived), and — when the repo has CI — `gh pr checks` is green.
 
 ```bash
 gh pr checks --watch
@@ -355,29 +208,28 @@ gh pr checks --watch
 gh pr merge --squash --delete-branch
 ```
 
-Move the linked GitHub Project item to **Done** after the squash merge; use
-[projects.md](references/projects.md) for the ID-resolution recipe, and no-op
-cleanly if no Project exists or Project auth is unavailable.
+Then move the linked Project item to **Done**, sync `main`
+(`git switch main && git pull --ff-only`), and confirm the linked issue closed.
+Rollback is by **revert on a new branch**, never force-push to `main`.
+→ see [references/issue-and-pr.md](references/issue-and-pr.md) for the full landing,
+cleanup, and rollback command blocks.
 
-After merge, sync the default branch and confirm the linked issue closed (the
-`Closes #N` footer does this automatically on merge). If it didn't, close it with
-a comment pointing at the merged PR.
+## Step 5 — Projects (when >3 open issues)
 
-```bash
-git switch main && git pull --ff-only
-```
-
-Rollback is by revert, not force-push. If the squash commit must be undone, cut a
-new branch, run `git revert <squash-sha>`, verify, and open a revert PR for
-review. Never force-push or rewrite `main` to roll back a landed PR.
+Scattered issues lose their shared thread. When open issues exceed 3, group the
+work under a GitHub Project so status is visible at a glance: create it once, add
+every issue (pre-existing and new), tell the user the project URL, and move items
+across Todo / In Progress / Done as the workflow advances.
+→ see [references/projects.md](references/projects.md) for the create/add/link and
+ID-resolution commands.
 
 ## Parallel execution with worktrees
 
 When multiple approved issues can proceed independently, use separate git
-worktrees so each issue has its own branch, working tree, verification output,
-and PR. Follow [worktrees.md](references/worktrees.md): run baseline tests on the
-clean branch first, ensure project-local worktree directories are gitignored, and
-only clean up worktrees that this skill created.
+worktrees so each has its own branch, working tree, verification output, and PR:
+run baseline tests on the clean branch first, ensure worktree directories are
+gitignored, and only clean up worktrees this skill created.
+→ see [references/worktrees.md](references/worktrees.md).
 
 ## Definition of done
 
@@ -390,55 +242,40 @@ A change is done only when all of these are true:
 - The 🔬 code-review step produced an approving verdict, or all Critical /
   Important findings were fixed or explicitly waived by the human.
 - The review included an Acceptance criteria status table (or an explicit
-  “none found — skipped” note), and the orchestrator checked off every `met`
+  "none found — skipped" note), and the orchestrator checked off every `met`
   criterion on the issue when an AC checklist exists.
 - CI is green when the repository has CI (`gh pr checks`).
-- The [PR template checklist](../../.github/pull_request_template.md) is complete,
-  including code review, tests/CI, no secrets, and squash-merge intent.
+- The PR template checklist is complete, including code review, tests/CI, no
+  secrets, and squash-merge intent.
 - The human has approved merge.
-
-## Projects (when >3 open issues)
-
-Scattered issues lose their shared thread. When open issues exceed 3, group the
-work under a GitHub Project so status is visible at a glance:
-
-```bash
-# Create once, then add issues to it
-gh project create --owner "@me" --title "<workstream name>"
-gh project item-add <project-number> --owner "@me" --url <issue-url>
-```
-
-Tell the user the project URL. New issues in this workstream get added to the
-project as they're created. See [projects.md](references/projects.md) for moving
-items across status columns and linking the project to the repo.
 
 ## Quick reference
 
 | Situation | Do this |
 |---|---|
 | On `main`, asked to edit | Auto-create `type/N-desc` branch, then proceed |
-| Request with no issue | `gh issue create` with full task body first |
+| Request with no issue | `gh issue create` with full task body first (→ references/issue-and-pr.md) |
 | CODEOWNERS exists | Warn that owned paths require code-owner review |
-| Default branch unprotected | Offer branch protection from [branch-protection.md](references/branch-protection.md); require consent before mutation |
-| >3 open issues | Create/append to a GitHub Project |
-| Multiple independent issues | Use worktrees via [worktrees.md](references/worktrees.md) |
-| Plan written | Hand to review agent; track visible `Plan-review round N/3`; stop after max 3 rounds or no-progress and escalate to the human |
-| Approved plan | Dispatch implementation agent |
-| Step 3 branch cut | Move Project item to **In Progress** via [projects.md](references/projects.md); no-op cleanly if no Project exists or Project auth is unavailable |
-| Code done | Run verification, commit, open a draft PR |
-| Draft PR open | Dispatch 🔬 code-review agent; require a verdict + AC status table |
+| Default branch unprotected | Offer branch protection (→ references/branch-protection.md); require consent before mutation |
+| >3 open issues | Create/append to a GitHub Project (→ references/projects.md) |
+| Multiple independent issues | Use worktrees (→ references/worktrees.md) |
+| Plan written | Hand to review agent; track visible `Plan-review round N/3`; stop after max 3 rounds or no-progress and escalate |
+| Approved plan | Dispatch implementation agent (→ references/agent-prompts.md) |
+| Step 3 branch cut | Move Project item to **In Progress** (→ references/projects.md); no-op cleanly if none |
+| Code done | Run verification, commit, open a draft PR (→ references/commit-conventions.md) |
+| Draft PR open | Dispatch 🔬 code-review agent; require a verdict + AC status table (→ references/review-loop.md) |
 | Code review APPROVED | Orchestrator checks off `met` acceptance criteria on the issue (skip if no AC checklist) |
-| Implementer reports `BLOCKED` / `NEEDS_CONTEXT` | Stop the loop immediately; post the blocker/context gap and hand off to the human |
-| Critical/Important review finding | Loop back to implementation with visible `Code-review fix round N/3`; re-verify and re-review, but stop after max 3 rounds or no-progress and escalate |
+| Implementer reports `BLOCKED` / `NEEDS_CONTEXT` | Stop the loop immediately; post the blocker and hand off to the human |
+| Critical/Important review finding | Loop back with visible `Code-review fix round N/3`; re-verify and re-review, stop after max 3 rounds or no-progress and escalate |
 | PR ready to land | Require human approval and green `gh pr checks` when CI exists |
-| PR squash-merged | Move Project item to **Done** via [projects.md](references/projects.md); no-op cleanly if no Project exists or Project auth is unavailable |
+| PR squash-merged | Move Project item to **Done** (→ references/projects.md); no-op cleanly if none |
 | PR merged | `--delete-branch`, sync `main`, confirm issue closed |
 | Bad squash merge | `git revert <squash-sha>` on a new branch; open a revert PR |
-| Secret requested | Refuse to commit it; use [security.md](references/security.md) |
+| Secret requested | Refuse to commit it; use [references/security.md](references/security.md) |
 
-The detailed role prompts for the agents live in
-[agent-prompts.md](references/agent-prompts.md) — read it before dispatching
-them. The mechanical git/gh steps are bundled in
+The detailed role prompts live in
+[references/agent-prompts.md](references/agent-prompts.md) — read it before
+dispatching agents. The mechanical git/gh steps are bundled in
 [scripts/gitflow.sh](scripts/gitflow.sh) (`branch`, `commit`, `pr`, `ready`,
 `review-package`); the implementation agent should use it rather than retyping
 raw commands.
