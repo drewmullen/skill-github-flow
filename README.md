@@ -35,6 +35,31 @@ its description; you don't invoke it by name. See [Other agents &
 fallbacks](#other-agents--fallbacks) for Copilot, Cursor, IBM Bob, and manual
 installs.
 
+## Upgrading / pinning a version
+
+The skill is versioned with [semver](https://semver.org): the current version is
+declared as `version:` in `skills/issue-driven-github-flow/SKILL.md` frontmatter,
+and every release is described in [`CHANGELOG.md`](CHANGELOG.md).
+
+For a reproducible install, **pin to an annotated git tag** (e.g. `v2.0.0`) as a
+stable upgrade target rather than tracking a moving branch:
+
+```bash
+# Pin to a released version
+npx skills add drewmullen/skill-github-flow@v2.0.0
+
+# Or vendor a specific tag directly
+git clone --branch v2.0.0 --depth 1 https://github.com/drewmullen/skill-github-flow
+```
+
+To upgrade, review [`CHANGELOG.md`](CHANGELOG.md), then re-run the install
+pinned to the newer tag. A **major** bump (e.g. `2.x` → `3.0.0`) signals a change
+to the enforced workflow guarantees; review those entries before adopting.
+
+**Bumping the version** (maintainers): update the `version:` field in `SKILL.md`
+frontmatter, add a new top entry to `CHANGELOG.md`, then create and push a
+matching annotated tag (`git tag -a v<x.y.z> -m "…" && git push origin v<x.y.z>`).
+
 ## What it does
 
 When you ask your coding agent to do development work ("add a dark-mode
